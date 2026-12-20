@@ -26,7 +26,7 @@ function loadPersonal(){
 let d=loadPersonal()
 const monthly=()=>d.tx.filter(t=>period(t.k)===m),total=(a,type)=>sum(a.filter(t=>t.type===type)),balance=i=>d.accounts[i].v+sum(d.tx,t=>t.a===i?(t.type===1?t.v:-t.v):t.type===2&&t.to===i?t.v:0)
 const categories=()=>[...new Set([...base,...d.budgets.map(b=>b.name),...d.tx.filter(t=>!t.type).map(t=>t.cat)])]
-function save(){try{localStorage.money2=JSON.stringify(d)}catch{$('toast').hidden=false;$('toast').textContent='مرورگر اجازه ذخیره‌سازی نمی‌دهد. خروجی بگیر.'}}
+function localSave(){try{localStorage.money2=JSON.stringify(d)}catch{$('toast').hidden=false;$('toast').textContent='مرورگر اجازه ذخیره‌سازی نمی‌دهد. خروجی بگیر.'}}
 function go(n){page=n;kind=account=category=-1;term='';all=false;modal.close();render();scrollTo(0,0)}
 function move(n){let a=m*100+1;m=n?period(shift(a,n<0?-1:31)):current();render()}
 const controls=()=>flex(B('move(-1)','','chevron-right','','ماه قبل'),B('move(0)',monthName(),'','period','ماه جاری'),B('move(1)','','chevron-left','','ماه بعد'))
@@ -115,7 +115,69 @@ let data=annual?d.tx.filter(t=>year(t.k)===Math.floor(m/100)):results()
 let rows=[['تاریخ','عنوان','نوع','تومان','دسته','حساب','مقصد','یادداشت'],...data.map(t=>[fmt(t.k),t.name,types[t.type],t.v,t.cat,d.accounts[t.a].name,d.accounts[t.to]?.name||'',t.note])]
 download('Money.csv','\ufeff'+rows.map(a=>a.map(x=>'"'+String(x).replace(/^\s*[=+@-]/,"'$&").replaceAll('"','""')+'"').join(',')).join('\r\n'))
 }
-function backup(){pop('اطلاعات شخصی','<p>اطلاعات مالی در همین مرورگر ذخیره می‌شوند. فایل خروجی شامل مبالغ و یادداشت‌هاست و رمزگذاری نشده.</p>'+B("download('Money.json',JSON.stringify(d))",'خروجی کامل JSON','download','outline'))}
+function backup(){pop('اطلاعات شخصی',accountTools()+'<p>فایل خروجی شامل مبالغ و یادداشت‌هاست و رمزگذاری نشده.</p>'+B("download('Money.json',JSON.stringify(d))",'خروجی کامل JSON','download','outline'))}
 modal.addEventListener('click',e=>{let r=modal.getBoundingClientRect();if(e.target===modal&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))modal.close()})
-render();save()
-
+const hosted=document.documentElement.hasAttribute('data-server')
+const authHeaders={'X-App':'Money','Content-Type':'application/json'}
+let version=0,unsent=null,busy=false,failed=false,ready=false
+function save(){
+ if(!ready)return
+ if(!hosted){localSave();return}
+ unsent=JSON.stringify(d)
+ if(!busy&&!failed)flush()
+}
+function syncAlert(text,conflict){
+ const warning=$('syncWarning')
+ warning.hidden=false
+ warning.innerHTML=text+B('exportUnsaved()','خروجی JSON')+(conflict?B('location.reload()','بارگذاری دوباره'):B('retrySync()','تلاش دوباره'))
+}
+function exportUnsaved(){download('Money-unsaved.json',JSON.stringify(d))}
+function retrySync(){failed=false;flush()}
+async function flush(){
+ if(busy)return
+ busy=true
+ try{
+  while(unsent!==null){
+   const snapshot=unsent
+   const response=await fetch('/api/state',{method:'PUT',headers:authHeaders,body:'{"version":'+version+',"data":'+snapshot+'}'})
+   if(!response.ok){
+    failed=true
+    syncAlert(response.status===409?'نسخه جدیدتری روی سرور هست. قبل از بازخوانی، تغییرات خودت را دانلود کن.':response.status===401?'نشست تمام شده. تغییرات را دانلود کن و دوباره وارد شو.':'ذخیره انجام نشد.',[401,409].includes(response.status))
+    break
+   }
+   version=(await response.json()).version
+   if(snapshot===unsent)unsent=null
+   $('syncWarning').hidden=true
+  }
+ }catch{failed=true;syncAlert('ارتباط با سرور قطع شد.',false)}
+ finally{busy=false}
+}
+function accountTools(){
+ return hosted?'<p>داده‌ها روی سرور شخصی ذخیره می‌شوند.</p>'+B('logout()','خروج از حساب','arrow-left','outline'):'<p>داده‌ها فقط در این مرورگر ذخیره می‌شوند.</p>'
+}
+async function logout(){
+ if(unsent!==null){alert('ابتدا تغییرات را ذخیره کن');return}
+ const res=await fetch('/api/logout',{method:'POST',headers:authHeaders})
+ if(res.ok)location.replace('/')
+}
+async function boot(){
+ if(hosted){
+  try{
+   const r=await fetch('/api/state')
+   if(r.status===401){location.reload();return}
+   if(!r.ok)throw Error()
+   let s=await r.json()
+   version=s.version
+   if(s.data)d=s.data
+   else if(JSON.stringify(d)!==JSON.stringify(fresh())&&confirm('اطلاعات قبلی همین مرورگر به سرور شخصی منتقل شود؟')){
+    unsent=JSON.stringify(d);await flush()
+   }else d=fresh()
+  }catch{$('view').textContent='خواندن اطلاعات سرور ممکن نشد. صفحه را دوباره بارگذاری کن.';return}
+ }
+ ready=true
+ render();
+}
+document.body.insertAdjacentHTML('beforeend','<section hidden id="syncWarning" style="position:fixed;top:8px;left:5%;right:5%;background:#602333;padding:12px;border-radius:12px;z-index:99"></section>')
+window.addEventListener('beforeunload',event=>{if(unsent!==null){event.preventDefault();event.returnValue=''}})
+window.addEventListener('pageshow',e=>{if(hosted&&e.persisted)location.reload()})
+boot()
